@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LANTERN TIDE — a dusk-pier fishing game</title>
+<meta name="description" content="Cast from a lantern-lit pier, read the depth zones, hook nine species and spend the day's earnings on better tackle.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="stage">
+  <canvas id="game" width="1280" height="480" aria-label="Lantern Tide fishing game canvas"></canvas>
+  <div id="toolbar" role="toolbar" aria-label="Game controls">
+    <button id="btn-help" type="button" title="How to play (H)">? HELP</button>
+    <button id="btn-pause" type="button" title="Pause (P)">❚❚ PAUSE</button>
+    <button id="btn-mute" type="button" title="Sound on/off (M)">♪ SOUND ON</button>
+    <button id="btn-restart" type="button" title="Restart run (R)">↻ RESTART</button>
+  </div>
+  <p id="fallback">LANTERN TIDE needs JavaScript and a desktop browser. How to play: aim with the mouse or arrow keys, hold and release SPACE to cast, jig with W/S, press SPACE when the fish bites, then hold and release to reel without snapping the line.</p>
+</main>
+<script src="js/species.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/art.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>
