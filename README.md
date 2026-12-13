@@ -1,8 +1,8 @@
 # LANTERN TIDE
 
-[![make.fun](https://make.fun/badge/best-fishing-game-20261213-1200.svg)](https://make.fun)
-[![rank](https://make.fun/badge/best-fishing-game-20261213-1200/feriyansyahlubis/fishing-game-20261213/rank.svg)](https://make.fun)
-[![reward](https://make.fun/badge/best-fishing-game-20261213-1200/feriyansyahlubis/fishing-game-20261213/reward.svg)](https://make.fun)
+[![make.fun · best-fishing-game-20261213-1200](https://make.fun/badge/best-fishing-game-20261213-1200.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
+[![rank](https://make.fun/badge/best-fishing-game-20261213-1200/feriyansyahlubis/fishing-game-20261213/rank.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
+[![reward](https://make.fun/badge/best-fishing-game-20261213-1200/feriyansyahlubis/fishing-game-20261213/reward.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
 
 A complete, original fishing game for the desktop browser. Cast from a
 lantern-lit pier at dusk, read the four depth zones of a cross-section sea,
