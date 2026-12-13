@@ -80,6 +80,13 @@ LT.Audio = (function () {
     plip: function () { tone(880, 0.14, 'sine', 0.1, 420); },
     biteDing: function () { tone(1318, 0.22, 'triangle', 0.22); tone(1760, 0.3, 'triangle', 0.16, null, 0.07); },
     hookSet: function () { tone(220, 0.16, 'square', 0.1, 440); noiseBurst(0.18, 900, 0.14, 0, 'lowpass'); },
+    perfectHook: function () {
+      [1318, 1760, 2349].forEach(function (f, i) { tone(f, 0.28, 'triangle', 0.2, null, i * 0.06); });
+      noiseBurst(0.22, 2400, 0.1, 0, 'highpass');
+    },
+    newSpecies: function () {
+      [880, 1175, 1568, 2093].forEach(function (f, i) { tone(f, 0.36, 'sine', 0.18, null, i * 0.09); });
+    },
     reelClick: function () { noiseBurst(0.035, 2600, 0.07, 0, 'highpass'); },
     tensionCreak: function () { tone(96, 0.2, 'sawtooth', 0.05, 130); },
     lineSnap: function () { noiseBurst(0.12, 3200, 0.28, 0, 'highpass'); tone(1500, 0.25, 'square', 0.08, 300); },

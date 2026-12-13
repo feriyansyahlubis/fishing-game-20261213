@@ -32,6 +32,14 @@
     fishCount: 0, totalFish: 0, dayValue: 0, bestCatch: null,
     upgrades: [0, 0, 0, 0], // rod, reel, lure, line levels
     quest: null, questDone: false,
+    /* Skill layer: a perfect hook (pressed inside the first slice of the
+       bite window) and a combo streak of consecutive landed fish both pay
+       a visible bonus on the catch card. The collection bestiary records
+       every species ever landed, with its best weight. */
+    combo: 0, bestCombo: 0, perfectHooks: 0, dayPerfect: 0,
+    collection: {}, // speciesId -> { count, bestKg }
+    biteElapsed: 0, biteWindow: 1, perfectHookPending: false,
+    displayCoins: 60, timeScale: 1,
     angle: 0.74, power: 0, charging: false, chargeDir: 1,
     lure: { x: 420, y: SURFACE, vx: 0, vy: 0 },
     fishes: [], biter: null, biteTimer: 0, sinkTimer: 0, jigging: 0,
@@ -47,6 +55,28 @@
   function fmt(n) { return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
   function easeOutBack(x) { const c = 1.70158; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); }
   function easeOutCubic(x) { return 1 - Math.pow(1 - x, 3); }
+  /* Generic tween step: eases a displayed value toward its target so HUD
+     numbers count up instead of snapping (coins, day value). */
+  function tweenValue(current, target, dt, rate) {
+    const next = current + (target - current) * Math.min(1, dt * (rate || 7));
+    return Math.abs(target - next) < 0.6 ? target : next;
+  }
+
+  /* ---------- collection bestiary ---------- */
+  function collectionCount() {
+    return LT.SPECIES.filter(s => G.collection[s.id] && G.collection[s.id].count > 0).length;
+  }
+  /* Records a landed fish in the bestiary; returns true on first discovery. */
+  function recordSpeciesDiscovery(sp, kg) {
+    const prev = G.collection[sp.id];
+    if (!prev) {
+      G.collection[sp.id] = { count: 1, bestKg: kg };
+      return true;
+    }
+    prev.count++;
+    if (kg > prev.bestKg) prev.bestKg = kg;
+    return false;
+  }
 
   /* ---------- persistence ---------- */
   function saveGame() {
@@ -54,6 +84,8 @@
       localStorage.setItem(SAVE_KEY, JSON.stringify({
         bestScore: G.bestScore, coins: G.coins, upgrades: G.upgrades,
         day: G.day, totalFish: G.totalFish, score: G.score,
+        collection: G.collection, bestCombo: G.bestCombo,
+        perfectHooks: G.perfectHooks,
       }));
     } catch (e) { /* private mode: play on without saving */ }
   }
@@ -68,6 +100,18 @@
       if (typeof s.day === 'number' && s.day >= 1) G.day = s.day | 0;
       if (typeof s.totalFish === 'number') G.totalFish = s.totalFish;
       if (typeof s.score === 'number') G.score = s.score;
+      if (typeof s.bestCombo === 'number') G.bestCombo = s.bestCombo | 0;
+      if (typeof s.perfectHooks === 'number') G.perfectHooks = s.perfectHooks | 0;
+      if (s.collection && typeof s.collection === 'object') {
+        for (const sp of LT.SPECIES) {
+          const c = s.collection[sp.id];
+          if (c && typeof c.count === 'number' && c.count > 0) {
+            G.collection[sp.id] = { count: c.count | 0,
+              bestKg: typeof c.bestKg === 'number' ? c.bestKg : 0 };
+          }
+        }
+      }
+      G.displayCoins = G.coins;
     } catch (e) { /* corrupted save: start fresh */ }
   }
 
@@ -100,8 +144,11 @@
         return w;
       });
       const zone = LT.zoneById(sp.zone);
+      /* Warm rain lifts every fish toward the surface (weather.rise). */
+      const rise = G.weather.rise || 0;
       G.fishes.push({
-        sp, x: rand(400, 1230), homeY: rand(zone.y0 + 26, zone.y1 - 22),
+        sp, x: rand(400, 1230),
+        homeY: Math.max(SURFACE + 24, rand(zone.y0 + 26, zone.y1 - 22) + rise),
         y: 0, dir: rng() > 0.5 ? 1 : -1, speed: rand(14, 34) * (sp.legend ? 0.6 : 1),
         phase: rand(0, Math.PI * 2), interest: 0, flee: 0, scale: rand(0.8, 1.12),
       });
@@ -113,6 +160,7 @@
   function newDay(day, keepBanner) {
     G.day = day; G.phaseIdx = 0; G.castsLeft = 8; G.castsUsed = 0;
     G.fishCount = 0; G.dayValue = 0; G.log = []; G.bestCatch = null;
+    G.dayPerfect = 0; G.perfectHookPending = false;
     G.weather = LT.WEATHER[Math.floor(rng() * LT.WEATHER.length)];
     rollQuest(); spawnFish();
     G.mode = 'aim'; G.power = 0; G.charging = false; G.biter = null;
@@ -180,28 +228,61 @@
     if (G.castsLeft <= 0) openShop();
     else { G.mode = 'aim'; G.power = 0; }
   }
+  /* Perfect-hook window: the first slice of the bite window. Calm glass
+     widens it, lantern mist narrows it; rarer fish give less time. */
+  function perfectHookWindow(sp) {
+    const base = 0.34 - sp.rarity * 0.025;
+    return Math.min(G.biteWindow * 0.45, base * (G.weather.perfect || 1));
+  }
+
   function hookFish() {
     const f = G.biter;
     if (!f) return;
+    const perfect = G.biteElapsed <= perfectHookWindow(f.sp);
+    G.perfectHookPending = perfect;
     G.mode = 'reel';
     G.reel.species = f.sp;
-    G.reel.distance = Math.max(120, f.x - 330);
-    G.reel.maxDistance = G.reel.distance + 260;
-    G.reel.tension = 0.34; G.reel.snapTimer = 0; G.reel.surgeT = rand(0.6, 1.4);
-    G.reel.holding = false;
-    G.hitStop = 0.07; addShake(0.32);
+    G.reel.distance = Math.max(120, f.x - 330) * (perfect ? 0.88 : 1);
+    G.reel.maxDistance = G.reel.distance + 300;
+    G.reel.tension = perfect ? 0.2 : 0.34;
+    G.reel.snapTimer = 0; G.reel.surgeT = rand(0.6, 1.4);
+    /* The press that set the hook is usually still held down: carry it
+       straight into reeling instead of demanding a release + re-press. */
+    G.reel.holding = !!(G.keys.Space || G.pointer.down);
+    G.hitStop = perfect ? 0.12 : 0.07; addShake(perfect ? 0.45 : 0.32);
     splash(f.x, true);
-    LT.Audio.hookSet();
-    showBanner(f.sp.legend ? 'LEGENDARY ON THE LINE!' : 'HOOKED!',
-      f.sp.name + ' — hold to reel, release on the surge');
+    if (perfect) {
+      G.perfectHooks++; G.dayPerfect++;
+      sparkle(f.x, Math.max(70, f.y - 30));
+      addFloater(f.x, Math.max(64, f.y - 66), 'PERFECT HOOK!', '#7fe7dc', 34);
+      LT.Audio.perfectHook();
+    } else {
+      LT.Audio.hookSet();
+    }
+    showBanner(f.sp.legend ? 'LEGENDARY ON THE LINE!' : perfect ? 'PERFECT HOOK!' : 'HOOKED!',
+      f.sp.name + (perfect ? ' — +15% value if you land it' : ' — hold to reel, release on the surge'));
   }
   function landCatch() {
     const sp = G.reel.species;
     const roll = Math.pow(rng(), 1.6);
     const kg = sp.kg[0] + roll * (sp.kg[1] - sp.kg[0]);
-    const value = Math.max(4, Math.round(sp.coins * (0.55 + roll * 1.15) / 2) * 2);
+    /* Value breakdown, shown line by line on the catch card: base fish
+       value (mist pays its premium here), +15% for a perfect hook, and a
+       combo bonus of +8% per consecutive landed fish beyond the first
+       (capped at +40%). Skill is worth real coins, and the player sees why. */
+    const baseValue = Math.max(4, Math.round(
+      sp.coins * (0.55 + roll * 1.15) * (G.weather.valueMul || 1) / 2) * 2);
+    G.combo++;
+    if (G.combo > G.bestCombo) G.bestCombo = G.combo;
+    const perfectBonus = G.perfectHookPending ? Math.round(baseValue * 0.15) : 0;
+    const comboBonus = Math.round(baseValue * Math.min(0.4, 0.08 * Math.max(0, G.combo - 1)));
+    const value = baseValue + perfectBonus + comboBonus;
     const entry = { name: sp.name, kg: Math.round(kg * 10) / 10, value, rarity: sp.rarity, zone: sp.zone };
-    G.lastCatch = { sp, kg: entry.kg, value };
+    const isNewSpecies = recordSpeciesDiscovery(sp, entry.kg);
+    G.lastCatch = { sp, kg: entry.kg, value, baseValue, perfectBonus, comboBonus,
+      combo: G.combo, perfect: G.perfectHookPending, isNewSpecies,
+      collection: collectionCount() };
+    G.perfectHookPending = false;
     G.log.push(entry);
     G.fishCount++; G.totalFish++; G.dayValue += value; G.coins += value; G.score += value;
     if (G.score > G.bestScore) G.bestScore = G.score;
@@ -210,6 +291,11 @@
     G.hitStop = 0.09; addShake(0.22);
     splash(360, true); sparkle(360, 120);
     addFloater(400, 96, '+' + fmt(value) + ' coins', '#ffd23e', 34);
+    if (isNewSpecies) {
+      addFloater(640, 66, 'NEW SPECIES! Collection ' + collectionCount() + '/' + LT.SPECIES.length,
+        '#7fe7dc', 30);
+      LT.Audio.newSpecies();
+    }
     LT.Audio.catchFanfare(sp.rarity); LT.Audio.coin();
     if (!G.questDone && questProgress() >= G.quest.target) {
       G.questDone = true;
@@ -223,6 +309,9 @@
   }
   function loseFish(reason) {
     showMessage(reason);
+    /* A snapped line or a shaken hook breaks the combo streak. */
+    if (G.combo >= 3) addFloater(640, 84, 'Combo x' + G.combo + ' lost', '#ff8a80', 28);
+    G.combo = 0; G.perfectHookPending = false;
     G.biter = null; addShake(0.4);
     if (G.castsLeft <= 0) openShop();
     else { G.mode = 'aim'; G.power = 0; }
@@ -275,6 +364,8 @@
     if (down) { G.lure.y += 118 * dt; G.jigging = Math.max(G.jigging, 0.55); }
     if (left) G.lure.x -= 105 * dt;
     if (right) G.lure.x += 105 * dt;
+    /* Sea breeze keeps pushing the lure downwind while it sinks. */
+    if (G.weather.wind) G.lure.x += G.weather.wind * 0.45 * dt;
     if (!up && !down) G.lure.y += 17 * dt; // slow natural sink
     G.lure.x = A.clamp(G.lure.x, 356, 1246);
     G.lure.y = A.clamp(G.lure.y, SURFACE + 14, rodMaxDepth());
@@ -287,7 +378,9 @@
       if (f.flee > 0) continue;
       const dx = f.x - G.lure.x, dy = f.y - G.lure.y;
       const dist = Math.hypot(dx, dy);
-      const zoneMatch = Math.abs(dy) < 78;
+      /* Depth discipline: at 78px an abyss fish would bite a lure dangling
+         a full zone above it, erasing the rod's deeper-reach upgrades. */
+      const zoneMatch = Math.abs(dy) < 56;
       if (dist < 300 && zoneMatch) {
         f.x += Math.sign(G.lure.x - f.x) * Math.min(Math.abs(dx), 34 * dt);
         f.dir = G.lure.x >= f.x ? 1 : -1;
@@ -304,7 +397,8 @@
     }
     if (best && best.interest >= 1) {
       G.biter = best; G.mode = 'bite';
-      G.biteTimer = 1.02 - best.sp.rarity * 0.07;
+      G.biteWindow = 1.02 - best.sp.rarity * 0.07;
+      G.biteTimer = G.biteWindow; G.biteElapsed = 0;
       best.x = G.lure.x - best.dir * best.sp.len * 0.42;
       best.y = G.lure.y;
       splash(G.lure.x, false);
@@ -322,17 +416,24 @@
     r.surging = surging;
     r.surgeWarn = surgePhase > 0.48 && surgePhase <= 0.62;
 
+    /* Balance (simulated headlessly over every species x gear level):
+       raw fight made epic/legendary fish mathematically unlandable at
+       low gear — even perfect hold/release play escaped or timed out.
+       Fight now scales sublinearly (fight^0.85) for tension and surge
+       pull, so a legendary is a long, tense fight that skill can win,
+       while holding through every surge still snaps the line fast. */
+    const effFight = Math.pow(sp.fight, 0.85);
     const reelPower = 118 + G.upgrades[1] * 30;
     if (r.holding) {
-      r.tension += dt * (surging ? 0.62 : 0.3) * sp.fight * G.weather.surge / (1 + G.upgrades[1] * 0.16);
+      r.tension += dt * (surging ? 0.6 : 0.28) * effFight * G.weather.surge / (1 + G.upgrades[1] * 0.16);
       r.distance -= dt * reelPower * (surging ? 0.25 : 1);
       G.reelClickT -= dt;
       if (G.reelClickT <= 0) { LT.Audio.reelClick(); G.reelClickT = 0.09; }
     } else {
-      r.tension -= dt * 0.52;
-      r.distance += dt * (surging ? 74 * sp.fight : 16);
+      r.tension -= dt * 0.55;
+      r.distance += dt * (surging ? 60 * effFight : 14);
     }
-    if (surging && r.holding) r.distance += dt * 46 * sp.fight;
+    if (surging && r.holding) r.distance += dt * 36 * sp.fight;
     r.tension = A.clamp(r.tension, 0, 1.25);
 
     if (r.tension > tensionLimit() * 0.86) {
@@ -342,7 +443,7 @@
     if (r.tension >= tensionLimit()) {
       r.snapTimer += dt;
       addShake(dt * 1.4);
-      if (r.snapTimer > 0.38) {
+      if (r.snapTimer > 0.42) {
         LT.Audio.lineSnap(); splash(f.x, true);
         loseFish('SNAP! The line broke — ease off during the surge');
         return;
@@ -367,8 +468,13 @@
   }
 
   function update(dt) {
-    if (G.hitStop > 0) { G.hitStop -= dt; return; }
+    /* Hit-stop as slow motion: timeScale eases back to 1 instead of a
+       hard freeze, so the hook-set punch reads without stalling input. */
+    if (G.hitStop > 0) { G.hitStop -= dt; G.timeScale = 0.12; }
+    else G.timeScale = Math.min(1, G.timeScale + dt * 6);
+    dt *= G.timeScale;
     G.t += dt;
+    G.displayCoins = tweenValue(G.displayCoins, G.coins, dt);
     G.bannerT += dt; G.messageT += dt; G.cardT = Math.min(1, G.cardT + dt * 2.6);
     G.trauma = Math.max(0, G.trauma - dt * 1.7);
     G.gullTimer -= dt;
@@ -394,6 +500,7 @@
       }
     } else if (G.mode === 'cast') {
       G.lure.vy += 900 * dt;
+      G.lure.vx += (G.weather.wind || 0) * dt; // sea breeze bends the cast
       G.lure.x += G.lure.vx * dt; G.lure.y += G.lure.vy * dt;
       if (G.lure.x > 1246) { G.lure.x = 1246; G.lure.vx *= -0.3; }
       if (G.lure.y >= SURFACE + 4 && G.lure.vy > 0) {
@@ -404,7 +511,7 @@
     } else if (G.mode === 'sink') {
       updateSink(dt);
     } else if (G.mode === 'bite') {
-      G.biteTimer -= dt;
+      G.biteTimer -= dt; G.biteElapsed += dt;
       G.lure.y = G.biter.y + Math.sin(G.t * 26) * 3;
       if (G.biteTimer <= 0) {
         G.biter.flee = 2.4; G.biter.interest = 0; G.biter = null;
@@ -434,17 +541,32 @@
     chip(430, 9, 196, 'DAY ' + G.day, phase().name, '#ffb347');
     chip(636, 9, 168, 'FISH', String(G.fishCount), '#7fe7dc');
     chip(814, 9, 216, 'DAY VALUE', fmt(G.dayValue), '#7fe7a0');
-    chip(1040, 9, 222, 'COINS', fmt(G.coins), '#ffd23e');
+    chip(1040, 9, 222, 'COINS', fmt(G.displayCoins), '#ffd23e');
 
-    /* Quest + weather strip under the bar. */
+    if (G.mode === 'shop') return; // shop panel owns this strip; no clipped text
+    /* Combo streak + collection progress, under the title. */
+    A.roundRect(ctx, 10, 66, 404, 34, 9);
+    ctx.fillStyle = 'rgba(8,14,36,0.88)'; ctx.fill();
+    ctx.strokeStyle = G.combo >= 2 ? '#ffd23e' : 'rgba(255,196,86,0.55)';
+    ctx.lineWidth = G.combo >= 2 ? 2.2 : 1.4; ctx.stroke();
+    A.bigText(ctx, '★ COMBO x' + G.combo + '    COLLECTION ' +
+      collectionCount() + '/' + LT.SPECIES.length + ' SPECIES',
+      212, 84, 16.5, G.combo >= 2 ? '#ffd23e' : '#dff6ff', 'center', 700);
+    /* Quest strip. */
     A.roundRect(ctx, 430, 66, 470, 34, 9);
-    ctx.fillStyle = 'rgba(8,14,36,0.72)'; ctx.fill();
+    ctx.fillStyle = 'rgba(8,14,36,0.88)'; ctx.fill();
     ctx.strokeStyle = 'rgba(127,231,220,0.55)'; ctx.lineWidth = 1.4; ctx.stroke();
     const qp = G.quest ? Math.min(questProgress(), G.quest.target) : 0;
     A.bigText(ctx, 'QUEST ' + (G.questDone ? '✓ ' : '') + (G.quest ? G.quest.text : '') +
       '  ' + (typeof qp === 'number' ? Math.round(qp * 10) / 10 : qp) + '/' + (G.quest ? G.quest.target : 0),
       444, 84, 16.5, G.questDone ? '#7fe7a0' : '#dff6ff', 'left', 700);
-    A.bigText(ctx, G.weather.name + ' • casts left ' + G.castsLeft, 1266, 84, 16.5, '#dff6ff', 'right', 700);
+    /* Weather pill: name, its real gameplay effect, and casts left —
+       on its own dark pill so the lighthouse never eats the text. */
+    A.roundRect(ctx, 912, 66, 356, 34, 9);
+    ctx.fillStyle = 'rgba(8,14,36,0.78)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(159,212,245,0.6)'; ctx.lineWidth = 1.4; ctx.stroke();
+    A.bigText(ctx, G.weather.name + ' — ' + (G.weather.short || '') +
+      ' • casts ' + G.castsLeft, 1090, 84, 15.5, '#dff6ff', 'center', 700);
   }
 
   function drawHint(text) {
@@ -479,8 +601,10 @@
     ctx.save();
     for (let i = 0; i < 34; i++) {
       const step = 0.055;
-      vy += 900 * step; px += vx * step; py += vy * step;
+      vy += 900 * step; vx += (G.weather.wind || 0) * step;
+      px += vx * step; py += vy * step;
       if (py > SURFACE) break;
+      if (py < 112) continue; // never draw preview dots over the HUD chips
       ctx.globalAlpha = 0.95 - i * 0.024;
       ctx.beginPath(); ctx.arc(px, py, 4.6 - i * 0.07, 0, Math.PI * 2);
       ctx.fillStyle = '#ffffff'; ctx.fill();
@@ -531,17 +655,22 @@
 
   function drawReelUI() {
     const r = G.reel;
-    A.panel(ctx, 300, 350, 680, 90, 0.88);
+    A.panel(ctx, 300, 330, 680, 98, 0.9);
     const limit = tensionLimit();
-    meterBar(330, 392, 620, 22, Math.min(1, r.tension / 1.1),
+    /* Header row: who is on the line, combo at stake, surge warning. */
+    A.bigText(ctx, r.species.name.toUpperCase() +
+      (G.perfectHookPending ? '  ★ PERFECT HOOK' : ''),
+      330, 350, 18, '#ffd23e', 'left');
+    A.bigText(ctx, r.surging ? 'SURGE! RELEASE!' : r.surgeWarn ? 'surge coming…' : 'hold to reel',
+      950, 350, 18, r.surging ? '#ff5a4e' : r.surgeWarn ? '#ffb347' : '#7fe7a0', 'right');
+    meterBar(330, 388, 620, 22, Math.min(1, r.tension / 1.1),
       r.tension >= limit ? '#ff3b30' : r.tension > limit * 0.72 ? '#ffb347' : '#7fe7a0',
-      'LINE TENSION', r.surging ? 'SURGE! RELEASE!' : r.surgeWarn ? 'surge coming…' : 'hold to reel');
-    /* Snap threshold tick. */
+      'LINE TENSION', '');
+    /* Snap threshold tick + label, clear of the progress bar. */
     const tx = 330 + (limit / 1.1) * 620;
-    ctx.fillStyle = '#ff3b30'; ctx.fillRect(tx - 2, 386, 4, 34);
-    A.bigText(ctx, 'SNAP', tx, 430, 14, '#ff8a80', 'center');
-    meterBar(330, 420, 470, 14, 1 - r.distance / r.maxDistance, '#57b6ff', '', '');
-    A.bigText(ctx, r.species.name, 950, 427, 18, '#ffd23e', 'right');
+    ctx.fillStyle = '#ff3b30'; ctx.fillRect(tx - 2, 382, 4, 34);
+    A.bigText(ctx, 'SNAP', tx, 421, 14, '#ff8a80', 'center');
+    meterBar(330, 414, 430, 14, 1 - r.distance / r.maxDistance, '#57b6ff', '', '');
     drawHint('HOLD SPACE / mouse to reel — RELEASE when it surges or the line snaps');
   }
 
@@ -573,51 +702,85 @@
     A.lanternGlow(ctx, 680, 238, 190, 0.85, G.t);
     A.drawFish(ctx, c.sp, 682, 240, 1, 1.55, G.t, 1.3, { glow: c.sp.rarity >= 3 });
     A.bigText(ctx, 'CAUGHT!', 862, 152, 30, '#7fe7a0', 'left');
-    A.bigText(ctx, c.sp.name.toUpperCase(), 862, 196, c.sp.name.length > 15 ? 34 : 40, '#ffffff', 'left');
-    A.roundRect(ctx, 862, 222, 190, 36, 18);
+    if (c.isNewSpecies) A.bigText(ctx, '★ NEW SPECIES!', 1214, 152, 22, '#7fe7dc', 'right');
+    A.bigText(ctx, c.sp.name.toUpperCase(), 862, 194, c.sp.name.length > 15 ? 34 : 40, '#ffffff', 'left');
+    A.roundRect(ctx, 862, 218, 190, 36, 18);
     ctx.fillStyle = LT.RARITY_COLORS[c.sp.rarity]; ctx.fill();
-    A.bigText(ctx, LT.RARITY_NAMES[c.sp.rarity], 957, 241, 20, '#14202e', 'center');
-    A.bigText(ctx, c.kg.toFixed(1) + ' kg', 862, 296, 44, '#9fd4f5', 'left');
-    A.bigText(ctx, '+' + fmt(c.value) + ' coins', 862, 348, 40, '#ffd23e', 'left');
+    A.bigText(ctx, LT.RARITY_NAMES[c.sp.rarity], 957, 237, 20, '#14202e', 'center');
+    A.bigText(ctx, c.kg.toFixed(1) + ' kg', 862, 282, 42, '#9fd4f5', 'left');
+    A.bigText(ctx, '+' + fmt(c.value) + ' coins', 862, 324, 38, '#ffd23e', 'left');
+    /* Bonus breakdown: exactly what skill added to this catch. */
+    const parts = ['base ' + fmt(c.baseValue == null ? c.value : c.baseValue)];
+    if (c.perfectBonus) parts.push('perfect hook +' + fmt(c.perfectBonus));
+    if (c.comboBonus) parts.push('combo x' + c.combo + ' +' + fmt(c.comboBonus));
+    A.bigText(ctx, parts.join('  •  '), 862, 352, 16.5, '#dff6ff', 'left', 700);
+    A.bigText(ctx, 'Collection ' + (c.collection == null ? collectionCount() : c.collection) +
+      '/' + LT.SPECIES.length + ' species' +
+      (c.combo >= 2 ? '  •  ★ COMBO x' + c.combo : ''),
+      862, 374, 16.5, '#7fe7dc', 'left', 700);
     ctx.restore();
     drawHint(G.castsLeft > 0
       ? 'SPACE / click to cast again — ' + G.castsLeft + ' casts left today'
       : 'SPACE / click for the tackle shop');
   }
 
+  /* Collection bestiary strip: every species as a little fish portrait,
+     coloured once discovered, a dark silhouette with ??? until then. */
+  function drawCollectionStrip(y) {
+    A.bigText(ctx, 'COLLECTION ' + collectionCount() + '/' + LT.SPECIES.length + ' SPECIES',
+      128, y, 18, '#7fe7dc', 'left');
+    A.bigText(ctx, 'Perfect hooks today ' + G.dayPerfect +
+      '   •   Best combo x' + G.bestCombo + '   •   Lifetime fish ' + G.totalFish,
+      1152, y, 16.5, '#dff6ff', 'right', 700);
+    LT.SPECIES.forEach((sp, i) => {
+      const cx = 196 + i * 111, cy = y + 30;
+      const found = G.collection[sp.id] && G.collection[sp.id].count > 0;
+      A.drawFish(ctx, sp, cx, cy, 1, (sp.flat || sp.eel ? 96 : 66) / sp.len, G.t, i * 1.7,
+        { alpha: found ? 1 : 0.9, silhouette: !found,
+          silhouetteColor: 'rgba(125,165,215,0.55)', glow: found && sp.legend });
+      A.bigText(ctx, found ? sp.name.split(' ').pop() : '???',
+        cx, cy + 27, 13.5, found ? '#eaf6ff' : 'rgba(180,205,235,0.65)', 'center', 700);
+      if (found) {
+        A.bigText(ctx, 'best ' + G.collection[sp.id].bestKg.toFixed(1) + ' kg',
+          cx, cy + 43, 11.5, '#9fd4f5', 'center', 700);
+      }
+    });
+  }
+
   function drawShopUI() {
     const pop = easeOutCubic(Math.min(1, G.cardT));
     ctx.save(); ctx.globalAlpha = 0.25 + pop * 0.75;
-    A.panel(ctx, 96, 76, 1088, 332, 0.94);
-    A.bigText(ctx, 'DAY ' + G.day + ' COMPLETE — TACKLE SHOP', 640, 112, 36, '#ffd23e', 'center');
+    A.panel(ctx, 96, 62, 1088, 356, 0.94);
+    A.bigText(ctx, 'DAY ' + G.day + ' COMPLETE — TACKLE SHOP', 640, 96, 36, '#ffd23e', 'center');
     const verdict = G.questDone ? 'QUEST COMPLETE — YOU WIN THE DAY!' : 'Quest missed — tomorrow is another tide';
-    A.bigText(ctx, verdict, 640, 146, 21, G.questDone ? '#7fe7a0' : '#ffb3a8', 'center', 700);
+    A.bigText(ctx, verdict, 640, 128, 21, G.questDone ? '#7fe7a0' : '#ffb3a8', 'center', 700);
     /* Day summary strip. */
     const best = G.bestCatch;
     const summary = 'Fish ' + G.fishCount + '   •   Day value ' + fmt(G.dayValue) + ' coins' +
       (best ? '   •   Best: ' + best.name + ' ' + best.kg.toFixed(1) + ' kg (' + fmt(best.value) + ')' : '') +
       '   •   Score ' + fmt(G.score) + ' (best ' + fmt(G.bestScore) + ')';
-    A.bigText(ctx, summary, 640, 178, 20, '#dff6ff', 'center', 700);
+    A.bigText(ctx, summary, 640, 156, 19, '#dff6ff', 'center', 700);
 
     LT.UPGRADES.forEach((up, i) => {
-      const x = 128 + i * 264, y = 202, w = 244, h = 158;
+      const x = 128 + i * 264, y = 176, w = 244, h = 140;
       const lvl = G.upgrades[i];
       const price = lvl >= 4 ? null : up.prices[lvl + 1];
       const afford = price != null && G.coins >= price;
       A.roundRect(ctx, x, y, w, h, 14);
       ctx.fillStyle = afford ? 'rgba(20,52,92,0.95)' : 'rgba(16,26,54,0.92)'; ctx.fill();
       ctx.strokeStyle = afford ? '#7fe7a0' : 'rgba(255,196,86,0.55)'; ctx.lineWidth = 2.6; ctx.stroke();
-      A.bigText(ctx, (i + 1) + '  ' + up.name, x + w / 2, y + 30, 27, '#ffd23e', 'center');
-      A.bigText(ctx, up.levels[lvl], x + w / 2, y + 62, 19, '#ffffff', 'center', 700);
+      A.bigText(ctx, (i + 1) + '  ' + up.name, x + w / 2, y + 26, 27, '#ffd23e', 'center');
+      A.bigText(ctx, up.levels[lvl], x + w / 2, y + 54, 19, '#ffffff', 'center', 700);
       /* Level pips. */
       for (let p = 0; p < 5; p++) {
-        ctx.beginPath(); ctx.arc(x + w / 2 - 52 + p * 26, y + 90, 8, 0, Math.PI * 2);
+        ctx.beginPath(); ctx.arc(x + w / 2 - 52 + p * 26, y + 80, 8, 0, Math.PI * 2);
         ctx.fillStyle = p <= lvl ? '#ffc456' : 'rgba(255,255,255,0.22)'; ctx.fill();
       }
-      A.bigText(ctx, up.blurb, x + w / 2, y + 116, 14.5, '#9fd4f5', 'center', 700);
+      A.bigText(ctx, up.blurb, x + w / 2, y + 104, 14.5, '#9fd4f5', 'center', 700);
       A.bigText(ctx, price == null ? 'MAX LEVEL' : fmt(price) + ' coins',
-        x + w / 2, y + 140, 21, price == null ? '#7fe7a0' : afford ? '#ffd23e' : '#ff8a80', 'center');
+        x + w / 2, y + 126, 21, price == null ? '#7fe7a0' : afford ? '#ffd23e' : '#ff8a80', 'center');
     });
+    drawCollectionStrip(332);
     ctx.restore();
     drawHint('Click a card or press 1–4 to upgrade — ENTER starts Day ' + (G.day + 1));
   }
@@ -640,15 +803,17 @@
       'AIM — mouse or ← → sets the rod angle; dotted line previews the cast.',
       'CAST — hold SPACE / mouse to charge POWER, release to let it fly.',
       'JIG — W/S raises and drops the lure, A/D drifts it. Match the fish depth zone!',
-      'BITE — when “!” flashes, press SPACE instantly to set the hook.',
+      'BITE — press SPACE the instant “!” flashes: a PERFECT HOOK pays +15%.',
       'REEL — hold to reel in, RELEASE during the surge or the line snaps.',
+      'COMBO — consecutive landed fish stack +8% each (max +40%); a snap resets it.',
       'SHOP — after 8 casts, spend coins on rod, reel, lure and line (keys 1–4).',
-      'Fish bite best in their favourite phase: dusk, night, dawn, then day.',
-      'The golden Moon Lantern Koi haunts the ABYSS at dusk and night…',
+      'Weather plays too: breeze drifts the lure, rain lifts fish, mist hides',
+      'labels for +10% value, calm glass widens the perfect-hook window.',
+      'Collect all 9 species in the bestiary. The Moon Lantern Koi haunts the ABYSS…',
       'P pause • M mute • R restart • H help • N end day early',
     ];
     lines.forEach((line, i) =>
-      A.bigText(ctx, line, 640, 152 + i * 31, 19.5, i === 7 ? '#ffd23e' : '#eaf6ff', 'center', 700));
+      A.bigText(ctx, line, 640, 146 + i * 27, 18.5, i === 9 ? '#ffd23e' : '#eaf6ff', 'center', 700));
     drawHint('Click or press H to return to the pier');
   }
 
@@ -668,9 +833,25 @@
       const deep = f.sp.zone === 'abyss' && G.mode !== 'aim';
       A.drawFish(ctx, f.sp, f.x, f.y, f.dir, f.scale, G.t, f.phase,
         { alpha: f.sp.zone === 'abyss' ? 0.82 : 0.96, silhouette: deep && !f.sp.legend });
-      if (G.mode === 'aim') {
-        A.bigText(ctx, f.sp.name, f.x, f.y - f.sp.len * f.scale * 0.34 - 12, 14.5,
-          'rgba(230,246,255,0.92)', 'center', 700);
+    }
+    /* Species labels while aiming: dark pills, de-overlapped, kept clear
+       of the depth-zone chips on the right. Lantern mist hides them. */
+    if (G.mode === 'aim' && !G.weather.hideLabels) {
+      const placed = [];
+      const labelled = G.fishes.slice().sort((a, b) => b.sp.rarity - a.sp.rarity);
+      for (const f of labelled) {
+        const lx = A.clamp(f.x, 430, 1015);
+        const ly = f.y - f.sp.len * f.scale * 0.34 - 14;
+        if (placed.some(p => Math.abs(p.x - lx) < 118 && Math.abs(p.y - ly) < 24)) continue;
+        placed.push({ x: lx, y: ly });
+        ctx.save();
+        ctx.font = '700 14.5px Verdana, sans-serif';
+        const lw = ctx.measureText(f.sp.name).width + 18;
+        A.roundRect(ctx, lx - lw / 2, ly - 11, lw, 22, 11);
+        ctx.fillStyle = 'rgba(6,14,34,0.72)'; ctx.fill();
+        ctx.strokeStyle = LT.RARITY_COLORS[f.sp.rarity]; ctx.lineWidth = 1.3; ctx.stroke();
+        ctx.restore();
+        A.bigText(ctx, f.sp.name, lx, ly + 1, 14.5, '#eaf6ff', 'center', 700);
       }
     }
 
@@ -682,7 +863,7 @@
 
     /* Line + lure / hooked fish. */
     if (G.mode === 'cast' || G.mode === 'sink' || G.mode === 'bite') {
-      A.drawLine(ctx, G.rodTip, G.lure.x, G.lure.y, G.mode === 'bite' ? 0.8 : 0.15);
+      A.drawLine(ctx, G.rodTip, G.lure.x, G.lure.y, G.mode === 'bite' ? 0.8 : 0.15, G.t);
       A.drawLure(ctx, G.lure.x, G.lure.y, G.t, G.upgrades[2], G.mode === 'bite');
       if (G.mode === 'bite') {
         A.bigText(ctx, 'BITE! PRESS SPACE!', 820, 118, 44, '#ffd23e', 'center');
@@ -692,8 +873,8 @@
       const leaping = f.y < SURFACE + 8;
       A.drawFish(ctx, f.sp, f.x, f.y, -1, f.scale * 1.12, G.t, f.phase,
         { tilt: leaping ? -0.42 : 0.12, glow: f.sp.rarity >= 3 });
-      A.drawLine(ctx, G.rodTip, f.x - f.sp.len * f.scale * 0.55, f.y - 4,
-        Math.min(1, G.reel.tension));
+      A.drawLine(ctx, G.rodTip, f.x - f.sp.len * f.scale * 0.52, f.y - 4,
+        Math.min(1, G.reel.tension), G.t);
     }
 
     /* Particles + floating score text. */
@@ -769,7 +950,7 @@
       LT.Audio.unlock();
       for (let i = 0; i < 4; i++) {
         const x = 128 + i * 264;
-        if (p.x >= x && p.x <= x + 244 && p.y >= 202 && p.y <= 360) { buyUpgrade(i); return; }
+        if (p.x >= x && p.x <= x + 244 && p.y >= 176 && p.y <= 316) { buyUpgrade(i); return; }
       }
       return;
     }
@@ -808,7 +989,8 @@
 
   function restartRun() {
     seed = 20261213 + Math.floor(Math.random() * 100000);
-    G.coins = 60; G.score = 0; G.upgrades = [0, 0, 0, 0]; G.totalFish = 0;
+    G.coins = 60; G.displayCoins = 60; G.score = 0; G.upgrades = [0, 0, 0, 0];
+    G.totalFish = 0; G.combo = 0; G.perfectHookPending = false;
     G.particles = []; G.floaters = [];
     newDay(1);
     showBanner('NEW RUN — DAY 1', 'Eight casts. Make the lanterns proud.');
@@ -836,12 +1018,25 @@
     return { sp, x, y, homeY: y, dir, speed: 0, phase: x * 0.01, interest: 0, flee: 0, scale: scale || 1 };
   }
   function setupShot(n) {
+    /* One coherent Day 3 timeline across all four shots: the log entries
+       sum to the day value, casts/fish/combo/collection all agree.
+       Shot 2 = after 3 fish (178), shot 3 = 6th fish lands (768),
+       shot 1 = 7th cast hooks the legendary, shot 4 = day complete
+       with the koi landed (768 + 1,480 = 2,248). */
     seed = 424242;
     G.frozen = true; G.t = 12.34; G.day = 3; G.phaseIdx = 0;
-    G.weather = LT.WEATHER[1]; G.coins = 860; G.score = 2410; G.bestScore = 3120;
+    G.weather = LT.WEATHER[1]; G.coins = 860; G.displayCoins = 860;
+    G.score = 2258; G.bestScore = 3120;
     G.upgrades = [2, 1, 2, 1]; G.banner = null; G.message = '';
     G.quest = { id: 'value', target: 500, text: 'Earn 500 coins of fish today' };
-    G.questDone = n >= 3;
+    G.questDone = n !== 2;
+    G.collection = {
+      sprat: { count: 4, bestKg: 0.9 }, perch: { count: 3, bestKg: 3.0 },
+      mullet: { count: 2, bestKg: 4.1 }, ray: { count: 1, bestKg: 7.8 },
+      darter: { count: 2, bestKg: 1.5 }, pike: { count: 1, bestKg: 5.8 },
+    };
+    G.combo = 4; G.bestCombo = 4; G.dayPerfect = 2; G.perfectHooks = 5;
+    G.totalFish = 19; G.perfectHookPending = false;
     G.fishes = [
       demoFish('sprat', 560, 228, 1, 1), demoFish('darter', 940, 240, -1, 1),
       demoFish('perch', 660, 304, 1, 1), demoFish('mullet', 1085, 308, -1, 1),
@@ -850,12 +1045,14 @@
       demoFish('koi', 875, 440, -1, 0.75),
     ];
     if (n === 1) {
-      G.mode = 'reel'; G.fishCount = 7; G.dayValue = 1240; G.castsLeft = 1; G.castsUsed = 7;
+      G.mode = 'reel'; G.fishCount = 6; G.dayValue = 768; G.castsLeft = 1; G.castsUsed = 7;
+      G.perfectHookPending = true;
       const koi = demoFish('koi', 925, 134, -1, 1.02);
       G.fishes.push(koi); G.biter = koi;
-      G.reel = { distance: 522, maxDistance: 782, tension: 0.68, snapTimer: 0,
+      G.reel = { distance: 522, maxDistance: 822, tension: 0.68, snapTimer: 0,
         surgeT: 1, holding: true, species: koi.sp, surging: false, surgeWarn: true };
-      G.banner = { text: 'LEGENDARY ON THE LINE!', sub: 'Moon Lantern Koi — hold to reel, release on the surge' };
+      G.banner = { text: 'LEGENDARY ON THE LINE!',
+        sub: 'Moon Lantern Koi — PERFECT HOOK! Release on the surge' };
       G.bannerT = 0.6;
       for (let i = 0; i < 46; i++) {
         const a = (i / 46) * Math.PI * 2;
@@ -864,23 +1061,33 @@
           gravity: 0, shape: i % 5 ? 'drop' : 'star' });
       }
     } else if (n === 2) {
-      G.mode = 'aim'; G.fishCount = 3; G.dayValue = 386; G.castsLeft = 5; G.castsUsed = 3;
+      G.mode = 'aim'; G.fishCount = 3; G.dayValue = 178; G.castsLeft = 5; G.castsUsed = 3;
+      G.coins = 612; G.displayCoins = 612; G.combo = 3; G.dayPerfect = 1;
+      G.collection = {
+        sprat: { count: 4, bestKg: 0.9 }, perch: { count: 3, bestKg: 3.0 },
+        mullet: { count: 2, bestKg: 4.1 },
+      };
       G.angle = 0.49; G.charging = true; G.power = 44;
     } else if (n === 3) {
-      G.mode = 'catch'; G.fishCount = 6; G.dayValue = 1240; G.castsLeft = 2; G.castsUsed = 6;
+      G.mode = 'catch'; G.fishCount = 6; G.dayValue = 768; G.castsLeft = 2; G.castsUsed = 6;
       G.log = [
         { name: 'Ember Sprat', kg: 0.7, value: 18, rarity: 0, zone: 'shallows' },
         { name: 'Copper Perch', kg: 2.4, value: 64, rarity: 0, zone: 'midwater' },
         { name: 'Velvet Mullet', kg: 3.1, value: 96, rarity: 1, zone: 'midwater' },
         { name: 'Dusk Ray', kg: 7.8, value: 268, rarity: 2, zone: 'deep' },
         { name: 'Glass Darter', kg: 1.2, value: 44, rarity: 1, zone: 'shallows' },
-        { name: 'Lantern Pike', kg: 5.8, value: 286, rarity: 2, zone: 'midwater' },
+        { name: 'Lantern Pike', kg: 5.8, value: 278, rarity: 2, zone: 'midwater' },
       ];
-      G.lastCatch = { sp: LT.speciesById('pike'), kg: 5.8, value: 286 };
+      G.lastCatch = { sp: LT.speciesById('pike'), kg: 5.8, value: 278,
+        baseValue: 200, perfectBonus: 30, comboBonus: 48, combo: 4,
+        perfect: true, isNewSpecies: true, collection: 6 };
       G.bestCatch = G.log[5]; G.cardT = 1;
     } else if (n === 4) {
-      G.mode = 'shop'; G.fishCount = 7; G.dayValue = 1240; G.castsLeft = 0; G.castsUsed = 8;
-      G.coins = 1460; G.cardT = 1;
+      G.mode = 'shop'; G.fishCount = 7; G.dayValue = 2248; G.castsLeft = 0; G.castsUsed = 8;
+      G.coins = 2340; G.displayCoins = 2340; G.cardT = 1;
+      G.combo = 5; G.bestCombo = 5; G.dayPerfect = 3; G.totalFish = 20;
+      G.score = 3738; G.bestScore = 3738;
+      G.collection.koi = { count: 1, bestKg: 12.4 };
       G.log = [{ name: 'Moon Lantern Koi', kg: 12.4, value: 1480, rarity: 4, zone: 'abyss' }];
       G.bestCatch = G.log[0];
     }

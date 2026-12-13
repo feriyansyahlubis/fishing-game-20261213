@@ -356,9 +356,10 @@ LT.Art = (function () {
     ctx.scale(dir, 1);
     ctx.rotate(wag * 0.35 + (opts.tilt || 0));
     if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
-    const body = opts.silhouette ? 'rgba(8,26,52,0.88)' : sp.body;
-    const belly = opts.silhouette ? 'rgba(8,26,52,0.88)' : sp.belly;
-    const fin = opts.silhouette ? 'rgba(8,26,52,0.88)' : sp.fin;
+    const sil = opts.silhouetteColor || 'rgba(8,26,52,0.88)';
+    const body = opts.silhouette ? sil : sp.body;
+    const belly = opts.silhouette ? sil : sp.belly;
+    const fin = opts.silhouette ? sil : sp.fin;
 
     if (opts.glow || sp.legend) lanternGlow(ctx, 0, 0, len * 0.95, 0.8, t);
 
@@ -482,14 +483,26 @@ LT.Art = (function () {
     if (hooked) bigText(ctx, '!', x, y - 34, 44, '#ffd23e', 'center');
   }
 
-  /* Sagging fishing line from rod tip to a point; tension straightens it. */
-  function drawLine(ctx, tip, x, y, tension) {
+  /* Sagging fishing line from rod tip to a point; tension straightens it.
+     Drawn twice — a dark outline under a bright core — so the line stays
+     readable against sky, sun glitter and a golden legendary alike. At
+     high tension the whole line hums with a visible vibration. */
+  function drawLine(ctx, tip, x, y, tension, t) {
     const sag = lerp(46, 4, clamp(tension || 0, 0, 1));
-    ctx.save();
-    ctx.strokeStyle = 'rgba(240,248,255,0.92)'; ctx.lineWidth = 2;
+    const hum = tension > 0.55 ? Math.sin((t || 0) * 46) * (tension - 0.55) * 7 : 0;
+    const midX = (tip.tipX + x) / 2, midY = Math.max(tip.tipY, y) + sag * 0.4 + hum;
+    ctx.save(); ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(10,16,40,0.75)'; ctx.lineWidth = 4.6;
     ctx.beginPath(); ctx.moveTo(tip.tipX, tip.tipY);
-    ctx.quadraticCurveTo((tip.tipX + x) / 2, Math.max(tip.tipY, y) + sag * 0.4, x, y);
-    ctx.stroke(); ctx.restore();
+    ctx.quadraticCurveTo(midX, midY, x, y); ctx.stroke();
+    ctx.strokeStyle = tension > 0.72 ? '#ffd9d2' : 'rgba(245,250,255,0.96)';
+    ctx.lineWidth = 2.3;
+    ctx.beginPath(); ctx.moveTo(tip.tipX, tip.tipY);
+    ctx.quadraticCurveTo(midX, midY, x, y); ctx.stroke();
+    /* Hook glint at the mouth end of the line. */
+    ctx.strokeStyle = '#e8eef6'; ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.arc(x - 3, y + 5, 5, Math.PI * 0.15, Math.PI * 1.25); ctx.stroke();
+    ctx.restore();
   }
 
   function vignette(ctx) {

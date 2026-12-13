@@ -45,12 +45,23 @@ LT.PHASES = [
   { id: 'day',   name: 'DAY' },
 ];
 
-/* Weather rolled once per day: changes bite rate and fight surges. */
+/* Weather rolled once per day. Every kind changes how the day plays, not
+   just the palette: wind bends casts and drifts the lure, rain lifts fish
+   toward the surface and quickens bites, mist hides the species labels but
+   pays a value premium, and calm glass widens the perfect-hook window. */
 LT.WEATHER = [
-  { id: 'calm',   name: 'Calm glass',   bite: 1.0,  surge: 1.0,  rain: 0 },
-  { id: 'breeze', name: 'Sea breeze',   bite: 1.15, surge: 1.1,  rain: 0 },
-  { id: 'rain',   name: 'Warm rain',    bite: 1.35, surge: 1.2,  rain: 1 },
-  { id: 'mist',   name: 'Lantern mist', bite: 1.25, surge: 0.9,  rain: 0 },
+  { id: 'calm',   name: 'Calm glass',   bite: 1.0,  surge: 1.0,  rain: 0, wind: 0,
+    perfect: 1.6, valueMul: 1.0, rise: 0,   hideLabels: false,
+    effect: 'wide perfect-hook window', short: 'wide perfect window' },
+  { id: 'breeze', name: 'Sea breeze',   bite: 1.15, surge: 1.1,  rain: 0, wind: 30,
+    perfect: 1.0, valueMul: 1.0, rise: 0,   hideLabels: false,
+    effect: 'wind bends casts, lure drifts', short: 'lure drifts right' },
+  { id: 'rain',   name: 'Warm rain',    bite: 1.35, surge: 1.2,  rain: 1, wind: 0,
+    perfect: 1.0, valueMul: 1.0, rise: -18, hideLabels: false,
+    effect: 'fish rise, bites come fast', short: 'fish rise, fast bites' },
+  { id: 'mist',   name: 'Lantern mist', bite: 1.25, surge: 0.9,  rain: 0, wind: 0,
+    perfect: 0.85, valueMul: 1.1, rise: 0,  hideLabels: true,
+    effect: 'labels hidden, +10% fish value', short: 'no labels, +10% value' },
 ];
 
 /* Tackle shop: four upgrade tracks, five levels each (index = current level). */
